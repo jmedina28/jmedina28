@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Redraw the activity report of the profile README. Standard library only.
+"""Redraw the activity report and the header of the profile README. Standard library only.
 
 GITHUB_TOKEN  reads the contribution calendar. GitHub Actions provides it, and the name of the owner.
 STATS_TOKEN   reads which repositories are active and their languages. It is a fine-grained token
               for all repositories with one permission, "Metadata: read-only".
 
+A project belongs to the field of its GitHub topic: "osint", "forensics" or "protocols". Without any of them it
+counts as software development. The topic "copy" keeps a second copy of a project out of the count.
+
 Only totals are written: the names of private repositories never reach the output.
-With --offline, the report is redrawn from data/stats.json.
+With --offline, everything is redrawn from data/stats.json.
 """
 
 import hashlib
@@ -21,13 +24,17 @@ from datetime import date, datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
 
+import shadow
+
 DAYS = 90
 LANGUAGES = 6
+FIELDS = {"osint": "OSINT", "forensics": "Digital forensics", "protocols": "Devices and protocols"}
+OTHER_FIELD = "Software development"
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data" / "stats.json"
 README = ROOT / "README.md"
-NO_CODE = f"No code pushed in the last {DAYS} days."
+NO_CODE, NO_PROJECTS = f"No code pushed in the last {DAYS} days.", "No projects in the last 12 months."
 START, END = "<!-- report -->\n", "<!-- /report -->"
 
 SANS = "-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif"
@@ -71,29 +78,43 @@ def contributions(login, token):
     return calendar["totalContributions"], dict(sorted(days.items())[-DAYS:])
 
 
-def active_repositories(login, token, now):
-    """Own repositories with a push in the last days, except forks and this one."""
+def own_repositories(login, token):
+    """Every repository of the user, except forks and this one."""
     repos, page = [], 1
     while batch := call(f"/user/repos?affiliation=owner&per_page=100&page={page}", token):
         repos += batch
         page += 1
     if not any(repo["private"] for repo in repos):
         raise SystemExit("STATS_TOKEN cannot see private repositories. It needs access to all of them.")
-    since = (now - timedelta(days=DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return [r["full_name"] for r in repos if not r["fork"] and r["name"] != login and (r["pushed_at"] or "") >= since]
+    return [repo for repo in repos if not repo["fork"] and repo["name"] != login]
+
+
+def pushed(repos, now, days):
+    since = (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return [repo for repo in repos if (repo["pushed_at"] or "") >= since]
+
+
+def fields(repos):
+    count = Counter()
+    for repo in repos:
+        if repo["size"] and "copy" not in repo["topics"]:
+            count[next((name for topic, name in FIELDS.items() if topic in repo["topics"]), OTHER_FIELD)] += 1
+    return dict(count.most_common())
 
 
 def collect(now):
     login, token = os.environ["GITHUB_REPOSITORY_OWNER"], os.environ["STATS_TOKEN"]
     year, per_day = contributions(login, os.environ["GITHUB_TOKEN"])
-    active, size = active_repositories(login, token, now), Counter()
-    for name in active:
-        size.update(call(f"/repos/{name}/languages", token))
+    repos = own_repositories(login, token)
+    active, size = pushed(repos, now, DAYS), Counter()
+    for repo in active:
+        size.update(call(f"/repos/{repo['full_name']}/languages", token))
     total = sum(size.values())
     return {
         "acquired": now.strftime("%Y-%m-%dT%H:%MZ"),
         "contributions_last_12_months": year,
         "active_repositories_last_90_days": len(active),
+        "projects_by_field_last_12_months": fields(pushed(repos, now, 365)),
         "languages_percent": {name: round(100 * n / total, 1) for name, n in size.most_common(LANGUAGES)},
         "contributions_per_day": per_day,
     }
@@ -107,17 +128,20 @@ class Report:
         self.digest = hashlib.sha256(raw).hexdigest()
         self.year = data["contributions_last_12_months"]
         self.repos = data["active_repositories_last_90_days"]
+        self.fields = list(data["projects_by_field_last_12_months"].items())
         self.languages = list(data["languages_percent"].items())
         self.days = [(date.fromisoformat(day), n) for day, n in data["contributions_per_day"].items()]
         self.active_days = sum(n > 0 for _, n in self.days)
         when = datetime.strptime(data["acquired"], "%Y-%m-%dT%H:%MZ")
+        self.day = when.date()
         self.stamp = f"{when.day} {when:%b %Y, %H:%M} UTC"
         self.weeks = [sum(n for _, n in self.days[i - 7 : i]) for i in range(len(self.days), 6, -7)][::-1]
 
     def __str__(self):
+        fields = ", ".join(f"{name} {count}" for name, count in self.fields) or "none"
         languages = ", ".join(f"{name} {share:.0f}%" for name, share in self.languages) or "none"
         return (f"{self.year:,} contributions in the last 12 months. In the last {DAYS} days, {self.active_days} active days and "
-                f"{self.repos} active repositories. Languages: {languages}. Data as of {self.stamp}.")
+                f"{self.repos} active repositories. Projects by field: {fields}. Languages: {languages}. Data as of {self.stamp}.")
 
 
 # Drawing
@@ -164,15 +188,17 @@ def columns(x, right, base, height, values):
     return out
 
 
-def bars(x, y, right, pitch, rows, languages):
-    """Ranked bars. Label width and scale come from all the languages, so two groups stay comparable."""
-    label = max([84] + [7 * len(name) + 14 for name, _ in languages])
-    highest = max([share for _, share in languages] + [1])
-    out = ""
-    for i, (name, share) in enumerate(rows):
-        middle, width = y + i * pitch, max(3, (right - x - label - 40) * share / highest)
+def ranking(x, y, right, title, rows, unit, nothing):
+    """A title and one bar for each row, longest first, with its value at the tip."""
+    out = text(x, y, title, "title")
+    if not rows:
+        return out + text(x, y + 29, nothing)
+    label = max(84, *(7 * len(name) + 14 for name, _ in rows))
+    highest = max(value for _, value in rows)
+    for i, (name, value) in enumerate(rows):
+        middle, width = y + 25 + i * 21, max(3, (right - x - label - 38) * value / highest)
         r = min(4, width / 2)
-        out += (text(x, middle + 4.5, name, "ink") + text(x + label + width + 8, middle + 4.5, f"{share:.0f}%", "small")
+        out += (text(x, middle + 4.5, name, "ink") + text(x + label + width + 8, middle + 4.5, f"{value:.0f}{unit}", "small")
                 + f'<path class="across" style="animation-delay:{0.06 * i:.2f}s" d="M{x + label:g} {middle - 5:g}h{width - r:.1f}q{r:g} 0 {r:g} {r:g}'
                 f'v{10 - 2 * r:g}q0 {r:g} {-r:g} {r:g}h{r - width:.1f}z"/>')
     return out
@@ -197,7 +223,7 @@ def wide(report, theme):
     values = [n for _, n in report.days]
     plot = gutter(values)
     top_day, top = max(report.days, key=lambda day: day[1])
-    pitch, half = (w - plot) / len(values), (len(report.languages) + 1) // 2
+    pitch = (w - plot) / len(values)
     body = rule(1, 0, w, "top") + text(0, 27, "GitHub activity", "title") + text(w, 27, f"Data as of {report.stamp}", end=True) + rule(42.5, 0, w)
     body += text(-1, 108, f"{report.year:,}", "hero") + text(0, 132, "contributions in the last 12 months")
     body += text(318, 108, report.active_days, "figure") + text(318, 132, f"active days in the last {DAYS}")
@@ -209,12 +235,10 @@ def wide(report, theme):
     for i, (day, _) in enumerate(report.days):
         if day.day == 1 and i < len(values) - 4:
             body += text(plot + i * pitch, base + 18, f"{day:%b}", "small")
-    body += text(0, 370, "Languages, by share of the code in the active repositories", "title")
-    body += bars(0, 395, 400, 21, report.languages[:half], report.languages) + bars(430, 395, w, 21, report.languages[half:], report.languages)
-    if not report.languages:
-        body += text(0, 399, NO_CODE)
-    body += rule(455.5, 0, w) + text(0, 477, "Source: GitHub API. Private work, only as totals.", "small") + text(w, 477, f"SHA-256 {report.digest}", "mono", end=True)
-    return svg(w, 484, theme, str(report), body)
+    body += ranking(0, 370, 392, "Projects by field, last 12 months", report.fields, "", NO_PROJECTS)
+    body += ranking(430, 370, w, "Languages, by share of the code", report.languages, "%", NO_CODE)
+    body += rule(518.5, 0, w) + text(0, 540, "Source: GitHub API. Private work, only as totals.", "small") + text(w, 540, f"SHA-256 {report.digest}", "mono", end=True)
+    return svg(w, 547, theme, str(report), body)
 
 
 def narrow(report, theme):
@@ -227,11 +251,10 @@ def narrow(report, theme):
     body += text(150, 190, report.repos, "figure") + text(150, 211, "repositories active") + text(150, 228, f"in the last {DAYS} days")
     body += text(0, 262, "Contributions per week", "title") + columns(plot, w, base, 104, report.weeks)
     body += text(plot, base + 18, f"{first.day} {first:%b}", "small") + text(w, base + 18, f"{last.day} {last:%b}", "small", end=True)
-    body += text(0, 438, "Languages, by share of the code", "title") + bars(0, 464, w, 22, report.languages, report.languages)
-    if not report.languages:
-        body += text(0, 468, NO_CODE)
-    body += rule(598.5, 0, w) + text(0, 618, "Source: GitHub API. Private work, only as totals.", "small") + text(0, 635, f"SHA-256 {report.digest[:32]}…", "mono")
-    return svg(w, 640, theme, str(report), body)
+    body += ranking(0, 438, w, "Projects by field, last 12 months", report.fields, "", NO_PROJECTS)
+    body += ranking(0, 566, w, "Languages, by share of the code", report.languages, "%", NO_CODE)
+    body += rule(714.5, 0, w) + text(0, 734, "Source: GitHub API. Private work, only as totals.", "small") + text(0, 751, f"SHA-256 {report.digest[:32]}…", "mono")
+    return svg(w, 756, theme, str(report), body)
 
 
 def markdown(report):
@@ -252,8 +275,10 @@ def main():
     report = Report(DATA.read_bytes())
     (ROOT / "img").mkdir(exist_ok=True)
     for theme in THEMES:
-        for draw in (wide, narrow):
-            (ROOT / "img" / f"{draw.__name__}-{theme}.svg").write_bytes(draw(report, theme).encode())
+        drawings = {"wide": wide(report, theme), "narrow": narrow(report, theme)}
+        drawings |= {name: shadow.draw(report.day, theme, *size) for name, size in shadow.SIZES.items()}
+        for name, drawing in drawings.items():
+            (ROOT / "img" / f"{name}-{theme}.svg").write_bytes(drawing.encode())
     before, rest = README.read_bytes().decode().split(START)
     after = rest.split(END)[1]
     README.write_bytes((before + START + markdown(report) + END + after).encode())

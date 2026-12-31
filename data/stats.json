@@ -1,7 +1,7 @@
 {
-  "acquired": "2026-12-31T06:52Z",
-  "contributions_last_12_months": 989,
-  "active_repositories_last_90_days": 21,
+  "acquired": "2026-12-31T19:59Z",
+  "contributions_last_12_months": 1020,
+  "active_repositories_last_90_days": 20,
   "projects_by_field_last_12_months": {
     "Software development": 10,
     "Devices and protocols": 5,
@@ -9,12 +9,12 @@
     "OSINT": 1
   },
   "languages_percent": {
-    "Kotlin": 34.3,
-    "TypeScript": 29.1,
-    "Python": 21.0,
-    "JavaScript": 4.9,
-    "Java": 3.6,
-    "MATLAB": 3.3
+    "Kotlin": 37.1,
+    "TypeScript": 28.3,
+    "Python": 18.4,
+    "JavaScript": 5.1,
+    "Java": 3.9,
+    "MATLAB": 3.5
   },
   "contributions_per_day": {
     "2026-10-03": 0,
@@ -99,13 +99,13 @@
     "2026-12-21": 32,
     "2026-12-22": 150,
     "2026-12-23": 48,
-    "2026-12-24": 85,
+    "2026-12-24": 89,
     "2026-12-25": 62,
     "2026-12-26": 87,
     "2026-12-27": 4,
-    "2026-12-28": 5,
+    "2026-12-28": 14,
     "2026-12-29": 4,
     "2026-12-30": 0,
-    "2026-12-31": 0
+    "2026-12-31": 18
   }
 }

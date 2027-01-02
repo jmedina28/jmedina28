@@ -1,6 +1,6 @@
 {
-  "acquired": "2027-01-02T06:48Z",
-  "contributions_last_12_months": 1075,
+  "acquired": "2027-01-02T18:35Z",
+  "contributions_last_12_months": 1087,
   "active_repositories_last_90_days": 20,
   "projects_by_field_last_12_months": {
     "Software development": 10,
@@ -9,8 +9,8 @@
     "OSINT": 1
   },
   "languages_percent": {
-    "Kotlin": 43.5,
-    "TypeScript": 24.9,
+    "Kotlin": 43.7,
+    "TypeScript": 24.8,
     "Python": 16.8,
     "JavaScript": 4.5,
     "Java": 3.9,
@@ -105,7 +105,7 @@
     "2026-12-29": 4,
     "2026-12-30": 0,
     "2026-12-31": 35,
-    "2027-01-01": 35,
-    "2027-01-02": 2
+    "2027-01-01": 37,
+    "2027-01-02": 12
   }
 }
